@@ -97,6 +97,76 @@ def test_initialize_runs_only_once():
     assert _query("SELECT baseline FROM accounts WHERE id=?", (key,)) == [(120 * NANO,)]
 
 
+# ---------- 计费归零 ----------
+
+def test_reset_clears_baseline_spent_and_holds_but_keeps_trial_date():
+    key = _init("acct", 120)
+    token = sa_budget.reserve(key, 30 * NANO)
+    sa_budget.settle(token, 20 * NANO)
+    sa_budget.reserve(key, 5 * NANO)            # 在途预留不结算
+    before = sa_budget.status(key)
+    assert before["start_date"]
+
+    budget = sa_budget.reset(key, before["baseline"] + before["spent"])
+
+    assert budget["baseline"] == 0 and budget["spent"] == 0 and budget["reserved"] == 0
+    assert budget["remaining"] == pytest.approx(295)
+    assert budget["start_date"] == before["start_date"] and budget["expires_on"] == before["expires_on"]
+    assert budget["blocked"] is False
+    assert _query("SELECT COUNT(*) FROM holds WHERE account=?", (key,)) == [(0,)]
+    assert _query("SELECT baseline, spent FROM accounts WHERE id=?", (key,)) == [(0, 0)]
+
+
+def test_reset_rejects_stale_written_amount_without_side_effects():
+    key = _init("acct", 50)
+    sa_budget.reserve(key, 10 * NANO)
+    with pytest.raises(sa_budget.BudgetConflict):
+        sa_budget.reset(key, "59.99")
+    budget = sa_budget.status(key)
+    assert budget["baseline"] == 50 and budget["reserved"] == 10
+
+
+def test_reset_requires_initialized_ledger():
+    with pytest.raises(ValueError):
+        sa_budget.reset("uninitialized")
+
+
+def test_reset_keeps_expired_trial_blocked(monkeypatch):
+    import datetime
+    monkeypatch.setattr(sa_budget, "_today", lambda: datetime.date(2026, 1, 1))
+    key = _init("acct", 40)
+    monkeypatch.setattr(sa_budget, "_today", lambda: datetime.date(2026, 6, 30))
+    budget = sa_budget.reset(key)
+    assert budget["baseline"] == 0 and budget["expired"] is True and budget["blocked"] is True
+
+
+def test_reset_api_requires_confirmation_and_matching_credential(monkeypatch):
+    import main
+    key = _init(sa_budget.credential_id(SA_JSON), 80)
+    monkeypatch.setattr(main.app_state, "get_sa_accounts", lambda: [{"sa_json": SA_JSON}])
+
+    missing = main.reset_sa_budget(main.SABudgetReset(index=0, credential_id=key), True)
+    assert missing.status_code == 400
+    stale = main.reset_sa_budget(main.SABudgetReset(index=0, credential_id="stale", confirmation=True), True)
+    assert stale.status_code == 409
+    assert sa_budget.status(key)["baseline"] == 80
+
+    result = main.reset_sa_budget(main.SABudgetReset(index=0, credential_id=key, confirmation=True), True)
+    assert result.status_code == 200
+    import json as jsonlib
+    assert jsonlib.loads(result.body)["budget"]["baseline"] == 0
+
+
+def test_reset_api_rejects_stale_written_amount(monkeypatch):
+    import main
+    key = _init(sa_budget.credential_id(SA_JSON), 80)
+    monkeypatch.setattr(main.app_state, "get_sa_accounts", lambda: [{"sa_json": SA_JSON}])
+    result = main.reset_sa_budget(main.SABudgetReset(index=0, credential_id=key,
+                                                     expected_written_usd="79.5", confirmation=True), True)
+    assert result.status_code == 409
+    assert sa_budget.status(key)["baseline"] == 80
+
+
 # ---------- 295 边界 ----------
 
 def test_reserve_295_boundary_allows_exact_limit_and_rejects_overage():

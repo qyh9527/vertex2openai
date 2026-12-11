@@ -1466,6 +1466,7 @@ function saGroupCard(group){
       `<section class="sa-budget mb-3" data-budget-index="${idx}" aria-label="额度明细"><p class="text-xs font-medium sa-budget-status"></p><div style="height:56px;position:relative"><canvas class="sa-budget-chart" role="img" aria-label="历史花费、新增费用与预留额度分布"></canvas></div><dl class="sa-budget-values" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px;font-variant-numeric:tabular-nums"></dl><p class="text-xs sa-budget-refresh text-neutral-500 mt-1"></p></section>`:
       `<div class="flex flex-wrap items-end gap-2 mb-3"><label class="text-xs">历史已用美元（确认前禁止调用）<input class="inp acc-sa-baseline" type="number" min="0" step="any" placeholder="零也需确认"></label><button class="btn-ghost px-3 py-1 text-xs" onclick="initSaBudget(this,${idx})">确认历史花费</button></div>`;
     budget+=`<div class="flex flex-wrap items-end gap-2 mb-3"><label class="text-xs">赠金初始日期（UTC）<input class="inp acc-sa-start-date" type="date" value="${escapeHtml(b.start_date||'')}"></label><button class="btn-ghost px-3 py-1 text-xs" onclick="saveSaTrialDate(this,${idx})">保存日期</button><span class="text-xs text-neutral-500 sa-trial-summary">${escapeHtml(saTrialText(b))}</span></div>`;
+    if(b.initialized)budget+=`<p class="text-xs text-neutral-500 mb-3 leading-relaxed">归零只清本账本的历史已用、本代理新增和在途预留（$295 恢复可用），<b>不改赠金起算日</b>，也不修改 Google 结算。</p><div class="flex justify-end mb-3"><button class="btn-ghost px-3 py-1 text-xs text-rose-600" onclick="resetSaBudget(this,${idx})">清理赠金额度计费归零</button></div>`;
   }
   card.innerHTML=`<div class="flex justify-between items-center flex-wrap gap-2 mb-3"><div><h3 class="text-sm font-semibold">${label} · $295</h3><p class="text-xs text-neutral-500 mt-1">${rows.length} 份已配置凭证 · ${rows.length>1?'共享费用与截止日':'单组记账'}</p></div>${canMerge?'<button class="btn-ghost px-3 py-1 text-xs" onclick="openSaMerge(this.closest(\'.sa-group\').dataset.accountId)">挂到其他额度账号</button>':''}</div>`+budget;
   rows.forEach(a=>card.appendChild(saRowHtml(a)));
@@ -1544,6 +1545,20 @@ async function initSaBudget(btn,idx){
     const r=await fetch('/api/sa-budget',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({index:idx,credential_id:card.dataset.credentialId,account_id:card.dataset.accountId,historical_usd:amount})});
     const d=await r.json();
     if(r.ok){toast('额度账本已初始化');loadRuntime();}else toast(d.error||'初始化失败');
+  }catch(e){toast('网络请求失败');}finally{btn.disabled=false;}
+}
+async function resetSaBudget(btn,idx){
+  const card=btn.closest('.sa-group');
+  if(!confirm('清理赠金额度计费归零？\n将清空该额度账号的历史已用、本代理新增与在途预留，$295 恢复可用；\n赠金起算日不变，Google 结算不受影响。此操作不可撤销。'))return;
+  const expected=prompt('输入当前账面「历史已用 + 本代理新增」的美元金额，核对账本未变化（留空则跳过核对）：');
+  if(expected===null)return;
+  btn.disabled=true;
+  try{
+    const payload={index:idx,credential_id:card.dataset.credentialId,account_id:card.dataset.accountId,confirmation:true};
+    if(expected.trim())payload.expected_written_usd=expected.trim();
+    const r=await fetch('/api/sa-budget/reset',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    const d=await r.json();
+    if(r.ok){toast('已归零：$295 额度恢复可用');loadRuntime();}else toast(d.error||'归零失败');
   }catch(e){toast('网络请求失败');}finally{btn.disabled=false;}
 }
 function addSaAccount(){

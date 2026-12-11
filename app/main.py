@@ -417,6 +417,33 @@ def save_sa_trial_date(item: SATrialDate, _auth: bool = Depends(require_auth)):
     return {"status": "success", "budget": sa_budget.status(key)}
 
 
+class SABudgetReset(BaseModel):
+    index: int
+    credential_id: str
+    account_id: str | None = None
+    expected_written_usd: str | None = None
+    confirmation: bool = False
+
+
+@app.post("/api/sa-budget/reset")
+def reset_sa_budget(item: SABudgetReset, _auth: bool = Depends(require_auth)):
+    accounts = app_state.get_sa_accounts()
+    if not 0 <= item.index < len(accounts):
+        return JSONResponse(status_code=400, content={"error": "账号索引无效。"})
+    if not item.confirmation:
+        return JSONResponse(status_code=400, content={"error": "归零会清除历史已用与新增费用，请先确认。"})
+    try:
+        key = sa_budget.credential_id(accounts[item.index]["sa_json"])
+        if key != item.credential_id:
+            return JSONResponse(status_code=409, content={"error": "账号列表已变化，请刷新后重新确认。"})
+        budget = sa_budget.reset(key, item.expected_written_usd, expected_owner=item.account_id or key)
+    except sa_budget.BudgetConflict as exc:
+        return JSONResponse(status_code=409, content={"error": str(exc)})
+    except (ValueError, ArithmeticError, sa_budget.BudgetError) as exc:
+        return JSONResponse(status_code=400, content={"error": str(exc)})
+    return JSONResponse(content={"status": "success", "budget": budget})
+
+
 class SABudgetMerge(BaseModel):
     source_credential_id: str
     target_credential_id: str

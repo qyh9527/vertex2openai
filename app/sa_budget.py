@@ -199,6 +199,22 @@ def initialize(key, amount, *, expected_owner=None):
         db.execute("INSERT OR IGNORE INTO trial_dates VALUES (?, ?)", (key, _today().isoformat()))
 
 
+def reset(key, expected_written_usd=None, *, expected_owner=None):
+    """清除整本账的费用（含在途预留），保留赠金起算日；只能用于已初始化账本。"""
+    requested = money(expected_written_usd) if expected_written_usd is not None else None
+    with _connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        key = _owner(db, key, expected_owner)
+        row = _budget_row(db, key)
+        if row is None:
+            raise ValueError("SA 额度账本尚未初始化，无需归零。")
+        if requested is not None and requested != row[0] + row[1]:
+            raise BudgetConflict("账本费用已变化，请刷新后重新确认。")
+        db.execute("DELETE FROM holds WHERE account=?", (key,))
+        db.execute("UPDATE accounts SET baseline=0, spent=0 WHERE id=?", (key,))
+    return status(key)
+
+
 def status(key):
     with _connect() as db:
         db.execute("BEGIN")
